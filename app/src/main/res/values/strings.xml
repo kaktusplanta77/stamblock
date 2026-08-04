@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Stamblock</string>
+    <string name="app_name">ThorGuard</string>
     <string name="power_on">PÅ</string>
     <string name="power_off">AV</string>
     <string name="status_off">Tryck på knappen för att starta annonsblockeringen</string>

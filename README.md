@@ -1,4 +1,4 @@
-# Stamblock ⛔
+# ThorGuard 🛡️
 
 Systemomfattande annonsblockerare för Android — blockerar annonsdomäner i **alla** appar, inte bara webbläsaren. Även i spel.
 

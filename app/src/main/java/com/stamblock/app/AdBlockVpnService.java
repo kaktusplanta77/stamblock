@@ -94,22 +94,27 @@ public class AdBlockVpnService extends VpnService implements Runnable {
     private void showNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel ch = new NotificationChannel("stamblock",
-                    "Stamblock", NotificationManager.IMPORTANCE_LOW);
+            NotificationChannel ch = new NotificationChannel("thorguard",
+                    "ThorGuard", NotificationManager.IMPORTANCE_LOW);
             nm.createNotificationChannel(ch);
         }
         Intent i = new Intent(this, MainActivity.class);
-        PendingIntent pi = PendingIntent.getActivity(this, 0, i,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pi = PendingIntent.getActivity(this, 0, i, flags);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(this, "stamblock")
+                ? new Notification.Builder(this, "thorguard")
                 : new Notification.Builder(this);
-        b.setContentTitle("Stamblock aktiv")
+        b.setContentTitle("ThorGuard aktiv")
                 .setContentText("Annonsblockering på — hela systemet skyddat")
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)
                 .setContentIntent(pi);
-        startForeground(1, b.build());
+        try {
+            startForeground(1, b.build());
+        } catch (Exception ignored) {
+            // Om startForeground misslyckas (t.ex. äldre Android) fortsätter VPN ändå
+        }
     }
 
     private void loadBlocklist() {
@@ -135,7 +140,7 @@ public class AdBlockVpnService extends VpnService implements Runnable {
     private void startVpn() {
         try {
             Builder builder = new Builder();
-            builder.setSession("Stamblock");
+            builder.setSession("ThorGuard");
             builder.setMtu(1500);
             builder.addAddress(TUN_IP, 32);
             // Endast trafik till vår tun-IP (DNS-frågor) går genom VPN:en.
