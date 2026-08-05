@@ -14,6 +14,10 @@ Appen skapar ett lokalt VPN och sätter sig själv som DNS-server. Alla DNS-frå
 
 Första gången du trycker på knappen frågar Android om du godkänner VPN-anslutningen — tryck OK så är det klart.
 
+## v1.3.0 — ROTORSAKEN till "ingen sida laddar" fixad
+- **Grundorsaken till allt sedan v1.0:** DNS-serverns IP var SAMMA som tun-interfacets egen adress (10.1.10.1). Trafik till en lokal interface-adress levereras lokalt av kärnan och går ALDRIG in i tunneln → appen såg inga DNS-frågor → allt DNS dog → ingen sida laddade.
+- **Fix:** DNS-servern har nu en egen IP (10.1.10.2) med egen route — exakt som PersonalDNSfilter gör (tun 10.0.2.15, DNS 10.10.10.10). Verifierat mot deras källkod.
+
 ## v1.2.0 — stabilitetsfixar
 - **Sökning fungerar igen:** VPN:en kunde etableras två gånger (dubbel-establish) vilket dödade DNS-läsningen — VPN:en var "på" men alla DNS-frågor tysta. Nu guardat + läs-loopen återhämtar sig själv.
 - **Av-knappen stänger alltid av:** explicit STOP-kommando, ingen zombie-omstart (START_NOT_STICKY), UI synkas med verkligheten.

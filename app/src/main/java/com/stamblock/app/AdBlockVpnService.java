@@ -44,13 +44,20 @@ import java.util.concurrent.Executors;
  *    inga zombie-omstarter av tjänsten.
  *  - DNS-vidarebefordran provar flera uppströms-servrar, kollar att svarets
  *    transaktions-ID matchar och svarar SERVFAIL i stället för att hänga.
+ *
+ * v1.3.0 — ROTORSAKEN till "ingen sida laddar": DNS-servern hade SAMMA IP
+ * som tun-interfacets egen adress. Trafik till en lokal interface-adress
+ * levereras lokalt av kärnan och går ALDRIG in i tunneln → appen såg inga
+ * DNS-frågor → allt DNS dog. DNS-servern har nu en egen IP (10.1.10.2),
+ * precis som PersonalDNSfilter gör (tun 10.0.2.15, DNS 10.10.10.10).
  */
 public class AdBlockVpnService extends VpnService implements Runnable {
 
     public static final String ACTION_START = "com.stamblock.app.action.START";
     public static final String ACTION_STOP = "com.stamblock.app.action.STOP";
 
-    private static final String TUN_IP = "10.1.10.1";
+    private static final String TUN_IP = "10.1.10.1"; // tun-interfacets egen adress
+    private static final String DNS_IP = "10.1.10.2"; // DNS-serverns adress — MÅSTE skilja sig från tun-IP:en!
     private static final int DNS_PORT = 53;
     private static final String PREFS = "stamblock";
     private static final String KEY_ACTIVE = "active";
@@ -215,11 +222,11 @@ public class AdBlockVpnService extends VpnService implements Runnable {
             Builder builder = new Builder();
             builder.setSession("ThorGuard");
             builder.setMtu(1500);
-            builder.addAddress(TUN_IP, 32);
-            // Endast trafik till vår tun-IP (DNS-frågor) går genom VPN:en.
+            builder.addAddress(TUN_IP, 24);
+            // Endast trafik till vår DNS-server (DNS-frågor) går genom VPN:en.
             // All annan trafik (webbsidor, spel, appar) går direkt som vanligt.
-            builder.addRoute(TUN_IP, 32);
-            builder.addDnsServer(TUN_IP);
+            builder.addRoute(DNS_IP, 32);
+            builder.addDnsServer(DNS_IP);
             vpnInterface = builder.establish();
             if (vpnInterface == null) {
                 isRunning = false;
