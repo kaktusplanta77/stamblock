@@ -1,6 +1,7 @@
 package com.stamblock.app;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -27,9 +28,6 @@ public class MainActivity extends Activity {
         btnPower = (Button) findViewById(R.id.btn_power);
         txtStatus = (TextView) findViewById(R.id.txt_status);
 
-        SharedPreferences prefs = getSharedPreferences("stamblock", Context.MODE_PRIVATE);
-        active = prefs.getBoolean("active", false);
-
         btnPower.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -37,12 +35,46 @@ public class MainActivity extends Activity {
             }
         });
 
-        updateUi();
+        syncState();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Synka knappen med verkligheten: VPN:en kan ha dött eller stängts
+        // av i systemet utan att appen vet om det.
+        syncState();
+    }
+
+    private void syncState() {
+        boolean actuallyRunning = AdBlockVpnService.isRunning || isVpnServiceRunning();
+        setActive(actuallyRunning);
+    }
+
+    private boolean isVpnServiceRunning() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            for (ActivityManager.RunningServiceInfo s : am.getRunningServices(Integer.MAX_VALUE)) {
+                if (AdBlockVpnService.class.getName().equals(s.service.getClassName())) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     private void toggle() {
         if (active) {
-            stopService(new Intent(this, AdBlockVpnService.class));
+            // Tydliga av-kommandon: be tjänsten stoppa sig själv (ACTION_STOP)
+            // och stoppa den direkt som reserv. Inga zombie-omstarter längre.
+            Intent stop = new Intent(this, AdBlockVpnService.class)
+                    .setAction(AdBlockVpnService.ACTION_STOP);
+            try {
+                startService(stop);
+            } catch (Exception ignored) {
+            }
+            stopService(stop);
             setActive(false);
         } else {
             Intent intent = VpnService.prepare(this);
@@ -56,8 +88,14 @@ public class MainActivity extends Activity {
     }
 
     private void startVpn() {
-        startService(new Intent(this, AdBlockVpnService.class));
-        setActive(true);
+        Intent start = new Intent(this, AdBlockVpnService.class)
+                .setAction(AdBlockVpnService.ACTION_START);
+        try {
+            startService(start);
+            setActive(true);
+        } catch (Exception e) {
+            setActive(false);
+        }
     }
 
     private void setActive(boolean a) {

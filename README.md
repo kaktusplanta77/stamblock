@@ -10,9 +10,14 @@ Systemomfattande annonsblockerare för Android — blockerar annonsdomäner i **
 - 🚫 Blockade domäner svarar med NXDOMAIN, övrig trafik går direkt som vanligt
 
 ## Så funkar det
-Appen skapar ett lokalt VPN och sätter sig själv som DNS-server. Alla DNS-frågor från hela systemet passerar appen: annonsdomäner blockeras direkt, allt annat vidarebefordras till 1.1.1.1. Övrig trafik rörs inte — inga onödiga omvägar, ingen VPN-fördröjning.
+Appen skapar ett lokalt VPN och sätter sig själv som DNS-server. Alla DNS-frågor från hela systemet passerar appen: annonsdomäner blockeras direkt, allt annat vidarebefordras till nätverkets egna DNS-servrar (med 1.1.1.1/8.8.8.8/9.9.9.9 som reserv) så att sökning och surf alltid fungerar. Övrig trafik rörs inte — inga onödiga omvägar, ingen VPN-fördröjning.
 
 Första gången du trycker på knappen frågar Android om du godkänner VPN-anslutningen — tryck OK så är det klart.
+
+## v1.2.0 — stabilitetsfixar
+- **Sökning fungerar igen:** VPN:en kunde etableras två gånger (dubbel-establish) vilket dödade DNS-läsningen — VPN:en var "på" men alla DNS-frågor tysta. Nu guardat + läs-loopen återhämtar sig själv.
+- **Av-knappen stänger alltid av:** explicit STOP-kommando, ingen zombie-omstart (START_NOT_STICKY), UI synkas med verkligheten.
+- **DNS-reserv:** provar nätverkets egna DNS först, sedan 1.1.1.1 → 8.8.8.8 → 9.9.9.9, med ID-koll på svaren och SERVFAIL i stället för häng.
 
 ## Bygge
 Manuellt Android-bygge (aapt2 + javac + d8 + zipalign + apksigner), ingen Gradle.

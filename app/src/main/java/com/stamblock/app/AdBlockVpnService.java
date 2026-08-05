@@ -7,6 +7,9 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
@@ -19,24 +22,42 @@ import java.io.InputStreamReader;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Stamblock — systemomfattande annonsblockering via ett lokalt VPN.
+ * ThorGuard — systemomfattande annonsblockering via ett lokalt VPN.
  * Alla DNS-frågor från hela systemet (alla appar, även spel) dirigeras hit.
  * Domäner som finns i blocklistan svaras med NXDOMAIN (blockerad), resten
- * vidarebefordras till en riktig DNS-server (1.1.1.1).
+ * vidarebefordras till nätverkets egna DNS-servrar (med 1.1.1.1/8.8.8.8/9.9.9.9
+ * som reserv) så att sökning och surf fungerar även om en enskild server är nere.
+ *
+ * v1.2.0 — stabilitetsfix:
+ *  - startVpn() kan inte längre köras två gånger (dubbel-establish dödade
+ *    läs-loopen → VPN "på" men alla DNS-frågor tysta → ingen sökning fungerade).
+ *  - Läs-loopen återhämtar sig själv om tun-interface tappas.
+ *  - START_NOT_STICKY + explicit ACTION_STOP → av-knappen stänger alltid av,
+ *    inga zombie-omstarter av tjänsten.
+ *  - DNS-vidarebefordran provar flera uppströms-servrar, kollar att svarets
+ *    transaktions-ID matchar och svarar SERVFAIL i stället för att hänga.
  */
 public class AdBlockVpnService extends VpnService implements Runnable {
 
+    public static final String ACTION_START = "com.stamblock.app.action.START";
+    public static final String ACTION_STOP = "com.stamblock.app.action.STOP";
+
     private static final String TUN_IP = "10.1.10.1";
-    private static final String UPSTREAM_DNS = "1.1.1.1";
     private static final int DNS_PORT = 53;
     private static final String PREFS = "stamblock";
     private static final String KEY_ACTIVE = "active";
+    private static final String[] FALLBACK_DNS = {"1.1.1.1", "8.8.8.8", "9.9.9.9"};
+
+    /** Körs i samma process som MainActivity — låter UI:t synka med verkligheten. */
+    public static volatile boolean isRunning = false;
 
     private Thread thread;
     private ParcelFileDescriptor vpnInterface;
@@ -46,6 +67,7 @@ public class AdBlockVpnService extends VpnService implements Runnable {
     private final Set<String> blocklist = new HashSet<String>();
     private volatile boolean listLoaded = false;
     private final ExecutorService dnsPool = Executors.newCachedThreadPool();
+    private final List<InetAddress> upstreamDns = new ArrayList<InetAddress>();
 
     @Override
     public void onCreate() {
@@ -61,17 +83,40 @@ public class AdBlockVpnService extends VpnService implements Runnable {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : null;
+        if (ACTION_STOP.equals(action)) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         startVpn();
-        return START_STICKY;
+        // START_NOT_STICKY: tjänsten får inte starta om av sig själv —
+        // användaren styr på/av manuellt. (START_STICKY kunde väcka VPN:en
+        // igen efter att användaren stängt av den.)
+        return START_NOT_STICKY;
     }
 
     @Override
     public void onDestroy() {
         running = false;
+        isRunning = false;
         setActive(false);
+        try {
+            if (in != null) in.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (out != null) out.close();
+        } catch (Exception ignored) {
+        }
         try {
             if (vpnInterface != null) vpnInterface.close();
         } catch (Exception ignored) {
+        }
+        if (thread != null) {
+            try {
+                thread.interrupt();
+            } catch (Exception ignored) {
+            }
         }
         stopForeground(true);
         dnsPool.shutdownNow();
@@ -81,6 +126,7 @@ public class AdBlockVpnService extends VpnService implements Runnable {
     @Override
     public void onRevoke() {
         running = false;
+        isRunning = false;
         setActive(false);
         stopSelf();
         super.onRevoke();
@@ -137,7 +183,34 @@ public class AdBlockVpnService extends VpnService implements Runnable {
         }
     }
 
-    private void startVpn() {
+    /** Hämtar nätverkets egna DNS-servrar (tas före VPN:en etableras) + reservservrar. */
+    private void captureUpstreamDns() {
+        upstreamDns.clear();
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            Network net = cm.getActiveNetwork();
+            if (net != null) {
+                LinkProperties lp = cm.getLinkProperties(net);
+                if (lp != null && lp.getDnsServers() != null) {
+                    for (InetAddress dns : lp.getDnsServers()) {
+                        if (dns != null && !upstreamDns.contains(dns)) upstreamDns.add(dns);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        for (String fallback : FALLBACK_DNS) {
+            try {
+                InetAddress addr = InetAddress.getByName(fallback);
+                if (!upstreamDns.contains(addr)) upstreamDns.add(addr);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private synchronized void startVpn() {
+        if (running) return; // redan igång — dubbel-establish dödade förr läs-loopen
+        captureUpstreamDns();
         try {
             Builder builder = new Builder();
             builder.setSession("ThorGuard");
@@ -148,15 +221,24 @@ public class AdBlockVpnService extends VpnService implements Runnable {
             builder.addRoute(TUN_IP, 32);
             builder.addDnsServer(TUN_IP);
             vpnInterface = builder.establish();
-            if (vpnInterface == null) return;
+            if (vpnInterface == null) {
+                isRunning = false;
+                setActive(false);
+                stopSelf();
+                return;
+            }
             in = new FileInputStream(vpnInterface.getFileDescriptor());
             out = new FileOutputStream(vpnInterface.getFileDescriptor());
             running = true;
+            isRunning = true;
             setActive(true);
-            thread = new Thread(this, "stamblock-vpn");
+            thread = new Thread(this, "thorguard-vpn");
             thread.start();
         } catch (Exception e) {
             e.printStackTrace();
+            running = false;
+            isRunning = false;
+            setActive(false);
         }
     }
 
@@ -169,9 +251,38 @@ public class AdBlockVpnService extends VpnService implements Runnable {
                 if (length <= 0) continue;
                 handlePacket(packet, length);
             } catch (IOException e) {
-                break;
+                if (!running) break;
+                // Tun-avbrott (t.ex. nätverksbyte eller dubbel-establish utifrån):
+                // starta om VPN:en i stället för att dö tyst med "på" men utan DNS.
+                restartVpn();
             }
         }
+    }
+
+    private synchronized void restartVpn() {
+        if (!running) return;
+        running = false;
+        isRunning = false;
+        try {
+            if (in != null) in.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (out != null) out.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (vpnInterface != null) vpnInterface.close();
+        } catch (Exception ignored) {
+        }
+        vpnInterface = null;
+        in = null;
+        out = null;
+        try {
+            Thread.sleep(200);
+        } catch (InterruptedException ignored) {
+        }
+        startVpn();
     }
 
     private void handlePacket(byte[] p, int len) {
@@ -256,19 +367,44 @@ public class AdBlockVpnService extends VpnService implements Runnable {
     }
 
     private void forwardDns(byte[] query, int clientIp, int clientPort, int serverIp, int serverPort) {
+        int queryId = readShort(query, 0);
+        for (InetAddress upstream : upstreamDns) {
+            DatagramSocket socket = null;
+            try {
+                socket = new DatagramSocket();
+                protect(socket);
+                socket.setSoTimeout(2000);
+                socket.send(new DatagramPacket(query, query.length, upstream, DNS_PORT));
+                long deadline = System.currentTimeMillis() + 2000;
+                while (System.currentTimeMillis() < deadline) {
+                    byte[] buf = new byte[4096];
+                    DatagramPacket resp = new DatagramPacket(buf, buf.length);
+                    socket.receive(resp);
+                    // Säkerställ att svaret hör till just den här frågan (ID-matchning)
+                    if (resp.getLength() >= 2 && readShort(buf, 0) == queryId) {
+                        byte[] data = new byte[resp.getLength()];
+                        System.arraycopy(buf, 0, data, 0, resp.getLength());
+                        writeUdp(data, clientIp, clientPort, serverIp, serverPort);
+                        return;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (socket != null) {
+                    try {
+                        socket.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        // Alla uppströms-servrar misslyckades — svara SERVFAIL direkt i stället
+        // för att låta telefonen hänga i sekunder utan svar.
         try {
-            DatagramSocket socket = new DatagramSocket();
-            protect(socket);
-            socket.setSoTimeout(5000);
-            InetAddress upstream = InetAddress.getByName(UPSTREAM_DNS);
-            socket.send(new DatagramPacket(query, query.length, upstream, DNS_PORT));
-            byte[] buf = new byte[4096];
-            DatagramPacket resp = new DatagramPacket(buf, buf.length);
-            socket.receive(resp);
-            socket.close();
-            byte[] data = new byte[resp.getLength()];
-            System.arraycopy(buf, 0, data, 0, resp.getLength());
-            writeUdp(data, clientIp, clientPort, serverIp, serverPort);
+            byte[] fail = query.clone();
+            fail[2] = (byte) 0x81; // QR=1, RD=1
+            fail[3] = (byte) 0x82; // RA=1, rcode=2 (SERVFAIL)
+            writeUdp(fail, clientIp, clientPort, serverIp, serverPort);
         } catch (Exception ignored) {
         }
     }
